@@ -463,6 +463,13 @@ input.calc{background:var(--surface-2);color:var(--muted)}
 .conf-g span{background:var(--surface);border-radius:99px;padding:3px 10px;font-size:12.5px;color:var(--ink-2)}
 .conf-g span.lim{color:var(--warn)}
 .vplan svg.fsheet{display:block;max-height:78vh;border-radius:var(--r-sm)}
+.hup{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.hupc{display:flex;gap:10px;align-items:flex-start;padding:12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface-2)}
+.hupc>div{display:grid;gap:6px;flex:1} .hupc .techbtn{margin:0;text-align:center;cursor:pointer}
+.hupn{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;background:var(--accent);color:#fff;font-weight:700}
+.hsrcl{display:grid;gap:3px;font-size:12.5px;color:var(--muted)}
+.hneed{padding:12px;border-radius:var(--r-sm);background:var(--warn-soft);border-inline-start:4px solid var(--warn);margin-bottom:12px}
+.hneed .tri-grid{margin-top:8px}
 .hsum{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
 .hchip{font-size:13px;font-weight:600;padding:4px 10px;border-radius:999px}
 .h-bad.hchip{background:var(--cut-soft);color:var(--cut)} .h-warn.hchip{background:var(--warn-soft);color:var(--warn)} .h-info.hchip{background:var(--indigo-soft,var(--accent-soft));color:var(--indigo,var(--accent))} .h-ok.hchip{background:var(--ok-soft);color:var(--ok)}
@@ -655,14 +662,18 @@ input.calc{background:var(--surface-2);color:var(--muted)}
 <section id="scrHelp" class="screen" hidden>
 <form id="helpF" class="trif" autocomplete="off" onsubmit="return false">
   <div class="tri-set">
-    <p class="sec-t">בדיקת שרטוט Felesa <span class="hint">מול מדידת האתר: משקופים, ניסורים, חיזוקים, DBG, פיקוד וגבהים</span></p>
-    <div class="tri-grid">
-      <label>מדידה לבדיקה<select id="hSrc"></select></label>
-      <label>ארון פיקוד בטופס המדידה<select id="hCtSide"><option value="">ללא בקשה מיוחדת</option><option value="L">ביקשו בצד שמאל</option><option value="R">ביקשו בצד ימין</option></select></label>
+    <p class="sec-t">בדיקת שרטוט Felesa מול מדידת האתר <span class="hint">מעלים את השרטוט ואת טופס המדידה, והבדיקה רצה לבד</span></p>
+    <div class="hup">
+      <div class="hupc"><span class="hupn">1</span><div><b>שרטוט פלסה לאישור</b><label class="techbtn">העלה שרטוט (PDF)<input type="file" id="hDrFile" accept=".pdf,application/pdf" hidden></label><span class="hint pdfst" id="hDrSt"></span></div></div>
+      <div class="hupc"><span class="hupn">2</span><div><b>טופס מדידה מהאתר</b><label class="techbtn">העלה טופס (PDF, תמונה, Excel)<input type="file" id="hMeFile" hidden></label>
+        <label class="hsrcl">או מדידה שמורה<select id="hSrc"></select></label><span class="hint pdfst" id="hMeSt"></span></div></div>
     </div>
     <p class="hint" id="hSrcInfo"></p>
-    <div id="hFields"></div>
-    <div class="tri-btns"><button type="button" id="hClear">נקה שרטוט</button></div>
+    <details class="box" id="hDrBox"><summary>נתוני השרטוט שנקראו (לבדיקה ותיקון)</summary>
+      <div id="hFields"></div>
+      <div class="tri-grid"><label>ארון פיקוד בטופס המדידה<select id="hCtSide"><option value="">ללא בקשה מיוחדת</option><option value="L">ביקשו בצד שמאל</option><option value="R">ביקשו בצד ימין</option></select></label></div>
+      <div class="tri-btns"><button type="button" id="hClear">נקה שרטוט</button></div>
+    </details>
   </div>
 </form>
 <section class="results" id="helpOut" aria-live="polite"></section>
@@ -2809,6 +2820,71 @@ function triRun(){
   if(!X.err){ $('triPdf').onclick=()=>exportPDF(X.R,$('triPRJ').value,null,'en'); $('triPdfHe').onclick=()=>exportPDF(X.R,$('triPRJ').value,null,'he'); planZoom?.(); }
 }
 
+/* ---------- read a Felesa final drawing (PDF) with Claude -> the project helper's drawing data (engine/verify.js) ---------- */
+// The Felesa PDF has a text layer with the CHARACTERISTICS table (load, persons, stops, headroom, pit) but the plan dimensions
+// are vector graphics: the SHAFT page is rendered and sent as images (whole page + four enlarged quarters).
+const DRAW_PROMPT=`You read the final shop drawing of a Felesa lift (Spain) for an Israeli lift company and return ONLY a JSON object.
+The images are the "SHAFT" sheet (plan view of the shaft, landing door at the bottom): the whole sheet, then four enlarged quarters of it. The text is the PDF text layer of all sheets (it holds the CHARACTERISTICS table).
+Read the dimensions written on the drawing (numbers in mm). Felesa drawings are NOT to scale - read the numbers, never measure.
+- W = "Shaft width" / "Shaft inside width". D = "Shaft depth".
+- The BOTTOM dimension chain under the landing door, left to right. Two formats exist:
+  "frame": L | frame | R where the frame is dimensioned (legL + "Clear opening" + legR, legs usually 140, sometimes 120 or 160, or one total such as 1080 for clear 800). L = left wall to the frame's OUTER edge, R = frame outer edge to the right wall. L + legL + clear + legR + R = W.
+  "opening" (newer drawings): L | "Clear opening: 800" | R with no frame dimensions. L = left wall to the clear opening edge, R = clear opening edge to the right wall. L + clear + R = W. Then return legL and legR as null.
+- The TOP dimension chain above the shaft: gapCwt | "DBG: nnnn" | gapOth, where gapCwt is on the COUNTERWEIGHT side (the side where the counterweight frame is drawn) and gapOth on the other side; gapCwt + DBG + gapOth = W. If the counterweight is on the right, the chain reads gapOth | DBG | gapCwt from left to right.
+- iw x id = "Int. car: 1100x1400". dbgCar = the car DBG of the top chain. dbgCwt = the counterweight DBG ("DBG: 890" written beside the counterweight, vertical).
+- side = counterweight side "L" or "R" as drawn (left/right of the sheet). doorDir = the side the telescopic door panels stack to (the counterweight side for Idan lifts). dt = "T2" two-panel telescopic, "T3" three-panel, "C" centre opening.
+- From the CHARACTERISTICS text: q = LOAD in kg, persons = PERSONS, stops = STOPS, pit = PIT in mm, oh = HEADROOM in mm, speed = RATED SPEED.
+- prj = the reference / project name (REF.), felesa = the Felesa job number (I-2002xxxx or 2002xxxx).
+- duplex = true if the sheet shows two lifts side by side in one shaft.
+Return exactly: {"prj":"","felesa":"","duplex":false,"W":0,"D":0,"chain":"frame or opening","L":0,"legL":0,"clear":0,"legR":0,"R":0,"iw":0,"id":0,"q":0,"persons":0,"dbgCar":0,"dbgCwt":0,"gapCwt":0,"gapOth":0,"side":"L","doorDir":"L","dt":"T2","stops":0,"pit":0,"oh":0,"speed":"",
+ "doubts":["short Hebrew sentences about every value you were unsure of or could not find"]}
+Use null for any value that is not on the drawing. Never invent a value; check that the chains add up and say so in doubts when they do not.`;
+async function felesaPages(f){   // -> {text, shaftPage canvas, pageNo}
+  await loadLib('pdf'); pdfjsLib.GlobalWorkerOptions.workerSrc=LIBS.pdf[0];
+  const pdf=await pdfjsLib.getDocument({data:new Uint8Array(await f.arrayBuffer())}).promise;
+  let text='', shaft=0;
+  for(let p=1;p<=Math.min(pdf.numPages,14);p++){ const tc=await (await pdf.getPage(p)).getTextContent(), t=tc.items.map(i=>i.str+(i.hasEOL?'\n':' ')).join('');
+    text+=`\n--- page ${p} ---\n`+t;
+    if(!shaft && /SHAFT/.test(t) && !/INDEX/i.test(t) && !/HEADROOM AND PIT|CONDITIONS/i.test(t)) shaft=p; }
+  const pg=await pdf.getPage(shaft||Math.min(2,pdf.numPages)), v0=pg.getViewport({scale:1}), vp=pg.getViewport({scale:Math.min(5,3600/Math.max(v0.width,v0.height))});
+  const cv=document.createElement('canvas'); cv.width=vp.width; cv.height=vp.height; const g=cv.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,cv.width,cv.height);
+  await pg.render({canvasContext:g,viewport:vp}).promise;
+  return {text, cv, pageNo:shaft||2};
+}
+function quarters(cv){   // four overlapping quarters, each enlarged
+  const out=[], w=cv.width, h=cv.height;
+  for(const [x,y] of [[0,0],[0.45,0],[0,0.45],[0.45,0.45]]){ const c=document.createElement('canvas'); c.width=Math.round(w*0.55); c.height=Math.round(h*0.55);
+    c.getContext('2d').drawImage(cv, Math.round(w*x), Math.round(h*y), c.width, c.height, 0, 0, c.width, c.height); out.push(c); }
+  return out;
+}
+async function readFelesaDrawing(f, say){   // -> {dr, doubts, prj, felesa, duplex} or null
+  let sample=null; try{ sample=window.claude?.use? await window.claude.use('sample'):null; }catch{}
+  if(!sample){ say('קריאת שרטוט זמינה רק כשהדף פתוח דרך claude.ai','warn'); return null; }
+  let lim=null; try{ lim=await sample.limits(); }catch{}
+  const maxImg=lim?.images?.maxCount||0;
+  if(!maxImg){ say('שליחת תמונות ל-Claude לא זמינה בתצוגה הזו','warn'); return null; }
+  try{
+    say(`קורא את ${f.name}…`);
+    const {text, cv, pageNo}=await felesaPages(f);
+    const imgs=[await toJpeg(cv,2000), ...(maxImg>=5? await Promise.all(quarters(cv).map(c=>toJpeg(c,2000))) : [])].slice(0,maxImg);
+    say(`מזהה את מידות השרטוט (גיליון ${pageNo})… עד דקה`);
+    const room=Math.max(4000,(lim?.maxPromptBytes||262144)-DRAW_PROMPT.length*3-4000);
+    const j=await sample.json(`${DRAW_PROMPT}\n\nFile: ${f.name}\nPDF text:\n${text.slice(0,Math.floor(room/3))}`, {images:imgs, modelTier:'complex'});
+    const n=v=>{ const x=parseFloat(String(v??'').replace(/[^\d.]/g,'')); return Number.isFinite(x)&&x>0? x : null; };
+    const lr=v=>v==='R'||v==='L'? v : null;
+    const legL=n(j.legL)||P.jamb, legR=n(j.legR)||P.jamb, op=j.chain==='opening' || (!n(j.legL)&&!n(j.legR)&&n(j.L)&&n(j.clear)&&n(j.R)&&Math.abs(n(j.L)+n(j.clear)+n(j.R)-(n(j.W)||0))<=3);
+    const a = n(j.L)==null? null : op? n(j.L)-legL : n(j.L), b = n(j.R)==null? null : op? n(j.R)-legR : n(j.R);   // the helper works with wall-to-frame distances
+    const dr={W:n(j.W),D:n(j.D),a,legL,clear:n(j.clear),legR,b,iw:n(j.iw),id:n(j.id),q:n(j.q),persons:n(j.persons),
+      dbgCar:n(j.dbgCar),dbgCwt:n(j.dbgCwt),gapCwt:n(j.gapCwt),gapOth:n(j.gapOth),side:lr(j.side)||'L',doorDir:lr(j.doorDir)||lr(j.side)||'L',dt:['T2','T3','C'].includes(j.dt)?j.dt:'T2',
+      stops:n(j.stops),pit:n(j.pit),oh:n(j.oh)};
+    say(`השרטוט נקרא (${f.name})`+((j.doubts||[]).length?` · ${j.doubts.length} ספקות`:''),'ok');
+    const doubts=(j.doubts||[]).map(String); if(op) doubts.push(`בשרטוט אין מידות משקוף: הונח משקוף ${legL} מכל צד של פתח האור`);
+    return {dr, doubts, prj:j.prj||'', felesa:j.felesa||'', duplex:!!j.duplex};
+  }catch(e){
+    const m={not_granted:'לא אושר שימוש ב-Claude בדף הזה',rate_limited:'יותר מדי בקשות - נסה שוב בעוד דקה',image_rejected:'הקובץ גדול מדי או בפורמט לא נתמך',invalid_json:'לא התקבלו נתונים קריאים - נסה שוב',refused:'הקובץ לא נקרא',sampling_disabled:'Claude לא זמין בחשבון הזה'}[e?.code];
+    say(m||('קריאת השרטוט נכשלה: '+(e?.message||e?.code||e)),'warn'); return null;
+  }
+}
 /* ---------- screen: project helper - check a Felesa drawing against a site measurement (engine/verify.js) ---------- */
 const HFIELDS = [   // [key, label, default]
   ['פיר', [['W','רוחב פיר'],['D','עומק פיר']]],
@@ -2818,7 +2894,7 @@ const HFIELDS = [   // [key, label, default]
   ['גבהים (אם מופיעים בשרטוט)', [['stops','תחנות'],['pit','בור'],['oh','ראש פיר (OH)']]],
 ];
 let HD=null;
-function hNew(){ return {dr:{legL:140,legR:140,dt:'T2',doorDir:'L',side:'L'}, src:'cur', ctSide:''}; }
+function hNew(){ return {dr:{legL:140,legR:140,dt:'T2',doorDir:'L',side:'L'}, src:'cur', ctSide:'', doubts:[], drName:'', duplex:false}; }
 function hPersist(){ try{ localStorage.setItem('helper-draft',JSON.stringify(HD)); }catch{} }
 function hFill(){   // the drawing form from HD
   $('hFields').innerHTML=HFIELDS.map(([t,fs])=>`<p class="sec-t">${t}</p><div class="tri-grid">${fs.map(([k,l])=>`<label>${l}<input type="number" inputmode="numeric" data-hd="${k}" value="${esc(HD.dr[k]??'')}"></label>`).join('')}</div>`).join('')
@@ -2838,7 +2914,18 @@ function hInit(){
     if(el.id==='hCtSide') HD.ctSide=el.value;
     if(el.id==='hSrc'){ HD.src=el.value; hLoadSrc(); return; }
     hPersist(); hRun(); });
-  $('hClear').onclick=()=>{ const src=HD.src; HD={...hNew(), src}; hPersist(); hFill(); hRun(); };
+  $('hDrFile').onchange=async e=>{ const f=e.target.files[0]; e.target.value=''; if(!f) return;
+    const say=(t,c='')=>{ $('hDrSt').textContent=t; $('hDrSt').className='hint pdfst '+c; };
+    $('hDrFile').disabled=true;
+    try{ const r=await readFelesaDrawing(f, say); if(r){ const keep=Object.fromEntries(Object.entries(r.dr).filter(([,v])=>v!=null));
+      HD.dr={...hNew().dr, ...keep}; HD.doubts=r.doubts; HD.drName=f.name+(r.felesa?` (${r.felesa})`:''); HD.duplex=r.duplex; hPersist(); hFill(); hRun(); } }
+    finally{ $('hDrFile').disabled=false; } };
+  $('hMeFile').onchange=async e=>{ const f=e.target.files[0]; e.target.value=''; if(!f) return;
+    $('hMeFile').disabled=true;
+    try{ await importMeasurement(f, $('hMeSt')); HD.src='cur'; $('hSrc').value='cur'; HD_M=null; hPersist(); hRun(); } finally{ $('hMeFile').disabled=false; } };
+  $('helpOut').addEventListener('change',e=>{ const el=e.target; if(!el.dataset.hd) return;   // answers to the "missing values" questions
+    HD.dr[el.dataset.hd]= el.tagName==='SELECT'? el.value : (el.value===''? null : +el.value); hPersist(); hFill(); hRun(); });
+  $('hClear').onclick=()=>{ const src=HD.src; HD={...hNew(), src}; hPersist(); hFill(); $('hDrSt').textContent=''; hRun(); };
   hSrcList();
 }
 // measurement sources: the form open in the order screen, or one saved in the system
@@ -2872,8 +2959,15 @@ function hRun(){
   if(!HD) return;
   const out=$('helpOut'), Dr=HD.dr, M=hMeas();
   const need=['W','D','a','clear','b','iw','id','persons','dbgCar','dbgCwt','gapCwt','gapOth'].filter(k=>Dr[k]==null);
-  $('hSrcInfo').textContent = M? (M.rows.length? `${M.om.prj||'ללא שם'}: ${M.rows.length} קומות נמדדו` : 'במדידה הזו אין עדיין קומות עם רוחב ועומק') : '';
-  if(need.length){ out.innerHTML=`<div class="empty"><b>הקלד את נתוני השרטוט</b>חסרים: ${need.map(k=>HFIELDS.flatMap(g=>g[1]).find(f=>f[0]===k)?.[1]||k).join(', ')}. את שרשרת התחתית מעתיקים מהמידות שמתחת לשרטוט ה-SHAFT של פלסה: מהקיר למשקוף, משקוף, פתח אור, משקוף, מהמשקוף לקיר.</div>`; return; }
+  const hasDr=Object.keys(Dr).some(k=>!['legL','legR','dt','doorDir','side'].includes(k)&&Dr[k]!=null), hasM=M&&M.rows.length>=1;
+  $('hSrcInfo').textContent = [HD.drName? `שרטוט: ${HD.drName}`:'', hasM? `מדידה: ${M.om.prj||'ללא שם'}, ${M.rows.length} קומות`:''].filter(Boolean).join(' · ');
+  if(!hasDr && !hasM){ out.innerHTML='<div class="empty"><b>העלה את שרטוט פלסה ואת טופס המדידה</b>Claude יקרא את שניהם, ישווה ביניהם ויבדוק משקופים מול כתפיים, ניסורים, חיזוקים, DBG, פיקוד, בור וראש פיר. אם יחסר נתון, תתבקש להשלים אותו כאן.</div>'; return; }
+  const label=k=>HFIELDS.flatMap(g=>g[1]).find(f=>f[0]===k)?.[1]||k;
+  const ask=[]; if(!hasDr) ask.push('<b>חסר שרטוט:</b> העלה את שרטוט פלסה (שלב 1).'); if(!hasM) ask.push('<b>חסרה מדידה:</b> העלה את טופס המדידה (שלב 2) או בחר מדידה שמורה.');
+  const needBox = (hasDr && need.length) || ask.length ? `<div class="hneed">${ask.map(a=>`<div>${a}</div>`).join('')}${hasDr&&need.length?`<b>כדי לאשר את השרטוט חסרים נתונים שלא נקראו מהשרטוט:</b><div class="tri-grid">${need.map(k=>`<label>${label(k)}<input type="number" inputmode="numeric" data-hd="${k}"></label>`).join('')}</div>`:''}</div>` : '';
+  const doubts=[...(HD.doubts||[]).map(d=>F_('info','ספק בשרטוט',d)), ...((M?.om?.doubts)||[]).map(d=>F_('info','ספק במדידה',d))];
+  const doubtHtml = doubts.length? `<details class="box"><summary>ספקות בקריאה (${doubts.length})</summary><ul class="hlist">${doubts.map(i=>`<li class="h-info"><span class="hic">?</span><div><b>${esc(i.cat)}:</b> ${esc(i.t)}</div></li>`).join('')}</ul></details>` : '';
+  if(!hasDr || need.length || !hasM){ out.innerHTML=needBox+doubtHtml; return; }
   const Mx=M||{rows:[],stops:0}, R=verifyDrawing(Dr, Mx, M? hBest(M, Dr):null), cnt=k=>R.items.filter(i=>i.lvl===k).length;
   const sum=['bad','warn','info','ok'].filter(k=>cnt(k)).map(k=>`<span class="hchip h-${k}">${cnt(k)} ${H_NAME[k]}</span>`).join('');
   const items=R.items.map(i=>`<li class="h-${i.lvl}"><span class="hic">${H_ICON[i.lvl]}</span><div><b>${esc(i.cat)}:</b> ${esc(i.t)}${i.d?`<small>${esc(i.d)}</small>`:''}</div></li>`).join('');
@@ -2881,7 +2975,8 @@ function hRun(){
       <th>קומה</th><th>רוחב</th><th>כתף שמאל</th><th>כתף ימין</th><th>משקוף-כתף שמאל</th><th>משקוף-כתף ימין</th><th>ניסור שמאל</th><th>ניסור ימין</th><th>הערות</th></tr></thead><tbody>
       ${R.floors.map(f=>`<tr class="h-${f.lvl}"><td><b>${esc(f.fl)}</b></td><td class="num">${f.W}</td><td class="num">${f.SL}</td><td class="num">${f.SR}</td><td class="num">${f.gapL}</td><td class="num">${f.gapR}</td><td class="num">${f.cutL||''}</td><td class="num">${f.cutR||''}</td><td>${esc(f.notes.join(' · '))}</td></tr>`).join('')}
       </tbody></table></div><p class="hint">הקומות מיושרות לפי הקיר השמאלי, כמו בדוח הניסורים של מסך ההזמנה. מרווח שלילי = המשקוף עולה על הכתף.</p></details>` : '';
-  out.innerHTML=`<div class="hsum">${sum}</div><ul class="hlist">${items}</ul>${fl}`;
+  const dupNote = HD.duplex? '<div class="hneed"><b>השרטוט הוא דופלקס.</b> בשלב הזה העוזר בודק פיר יחיד, ולכן הבדיקה חלקית.</div>' : '';
+  out.innerHTML=`${dupNote}<div class="hsum">${sum}</div><ul class="hlist">${items}</ul>${fl}${doubtHtml}`;
 }
 /* ---------- render ---------- */
 const $=id=>document.getElementById(id);
