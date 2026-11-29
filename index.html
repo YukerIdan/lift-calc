@@ -463,6 +463,18 @@ input.calc{background:var(--surface-2);color:var(--muted)}
 .conf-g span{background:var(--surface);border-radius:99px;padding:3px 10px;font-size:12.5px;color:var(--ink-2)}
 .conf-g span.lim{color:var(--warn)}
 .vplan svg.fsheet{display:block;max-height:78vh;border-radius:var(--r-sm)}
+.hsum{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.hchip{font-size:13px;font-weight:600;padding:4px 10px;border-radius:999px}
+.h-bad.hchip{background:var(--cut-soft);color:var(--cut)} .h-warn.hchip{background:var(--warn-soft);color:var(--warn)} .h-info.hchip{background:var(--indigo-soft,var(--accent-soft));color:var(--indigo,var(--accent))} .h-ok.hchip{background:var(--ok-soft);color:var(--ok)}
+.hlist{list-style:none;padding:0;margin:0 0 16px;display:grid;gap:8px}
+.hlist li{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:var(--r-sm);background:var(--surface-2);border-inline-start:4px solid var(--line-2);font-size:14px}
+.hlist li small{display:block;color:var(--muted);font-size:12.5px;margin-top:2px}
+.hlist .hic{flex:none;width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:13px;background:var(--line-2);color:var(--surface)}
+.hlist li.h-bad{border-color:var(--cut)} .hlist li.h-bad .hic{background:var(--cut)}
+.hlist li.h-warn{border-color:var(--warn)} .hlist li.h-warn .hic{background:var(--warn)}
+.hlist li.h-info{border-color:var(--indigo,var(--accent))} .hlist li.h-info .hic{background:var(--indigo,var(--accent))}
+.hlist li.h-ok{border-color:var(--ok)} .hlist li.h-ok .hic{background:var(--ok)}
+.tri-tbl tr.h-bad td{background:var(--cut-soft)} .tri-tbl tr.h-warn td{background:var(--warn-soft)}
 .trif{position:static;max-height:none;overflow:visible;display:block;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:18px;box-shadow:var(--shadow);margin-bottom:18px}
 .tri-set{display:grid;gap:12px}
 .tri-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
@@ -638,6 +650,22 @@ input.calc{background:var(--surface-2);color:var(--muted)}
   </div>
 </form>
 <section class="results" id="triOut" aria-live="polite"></section>
+</section>
+
+<section id="scrHelp" class="screen" hidden>
+<form id="helpF" class="trif" autocomplete="off" onsubmit="return false">
+  <div class="tri-set">
+    <p class="sec-t">בדיקת שרטוט Felesa <span class="hint">מול מדידת האתר: משקופים, ניסורים, חיזוקים, DBG, פיקוד וגבהים</span></p>
+    <div class="tri-grid">
+      <label>מדידה לבדיקה<select id="hSrc"></select></label>
+      <label>ארון פיקוד בטופס המדידה<select id="hCtSide"><option value="">ללא בקשה מיוחדת</option><option value="L">ביקשו בצד שמאל</option><option value="R">ביקשו בצד ימין</option></select></label>
+    </div>
+    <p class="hint" id="hSrcInfo"></p>
+    <div id="hFields"></div>
+    <div class="tri-btns"><button type="button" id="hClear">נקה שרטוט</button></div>
+  </div>
+</form>
+<section class="results" id="helpOut" aria-live="polite"></section>
 </section>
 
 <section id="scrFree" class="screen" hidden>
@@ -2228,6 +2256,104 @@ function triGuideRows(TI){
   return TI.floors.map(r=>({fl:r.fl,use:r.use, v:[[+r.C,g.sh],[r.D-r.C,g.op],[+r.E,g.pil],[+r.F,g.op],[+r.G,g.pil],[r.H-r.I,g.op],[+r.I,g.sh],[+r.B,g.W]]}));
 }
 
+/* ---------- project helper: check a Felesa drawing against the site measurement (docs/HELPER_SPEC.md) ---------- */
+// Dr (from the drawing, mm): {W, D, a, legL, clear, legR, b, iw, id, q, persons, dbgCar, dbgCwt, gapCwt, gapOth, side, dt, doorDir, stops, pit, oh}
+//    a / b = shaft wall to the frame outer edge, left / right (Felesa's bottom chain: a | legL + clear + legR | b)
+// M (measurement): {rows:[{fl, W, D, SL, SR}], stops, pit, oh, ct, ctSide, dbgStdReq}   ct: 'big' | 'small' | 'frame', ctSide: '' | 'L' | 'R'
+// Every check is one small named function returning findings {lvl:'ok'|'warn'|'bad'|'info', cat, t, d}.
+const VR = {   // rule numbers (Idan, 2026-11-26 unless noted)
+  clrMin: [280, 110],      // never below (CWT side / single rail)
+  clrSpare: 40,            // wanted: at least 40 mm in total above 280/110 (300/130, 310/120, 320/110); below that = warning, 2 stops excepted
+  shGap: P.shGap,          // 50 frame-to-shoulder (rules.js)
+  centreTol: 20,           // frame counts as centred when the two gaps differ by up to 20
+  deviation: 20,           // the shaft is ordered 20 under the smallest measured size (rules.js / order screen)
+};
+const F_ = (lvl, cat, t, d='') => ({lvl, cat, t, d});
+
+function drawingChain(Dr){   // the frame position in drawing coordinates (from the left shaft wall)
+  const fa=Dr.a, fb=Dr.a+Dr.legL+Dr.clear+Dr.legR, o1=Dr.a+Dr.legL;
+  return {fa, fb, o1, sum: fb+Dr.b};
+}
+function vChain(Dr){
+  const {sum}=drawingChain(Dr);
+  return Math.abs(sum-Dr.W)>2 ? [F_('bad','שרטוט',`שרשרת התחתית לא מסתכמת לרוחב הפיר`, `${Dr.a} + ${Dr.legL} + ${Dr.clear} + ${Dr.legR} + ${Dr.b} = ${sum}, רוחב פיר ${Dr.W}. בדוק את ההקלדה`)] : [];
+}
+// per floor: frame against the measured shoulders (left wall aligned, as in the order screen's cutting report)
+function vFloors(Dr, M){
+  const {fa, fb, o1}=drawingChain(Dr), sl=sillSpan(o1, Dr.clear, Dr.dt, Dr.doorDir);
+  return M.rows.filter(r=>r.W).map(r=>{
+    const eL=r.SL||0, eR=r.W-(r.SR||0), gapL=Math.round(fa-eL), gapR=Math.round(eR-fb), notes=[];
+    const cutL=Math.max(0,-gapL), cutR=Math.max(0,-gapR);
+    let lvl='ok';
+    if(cutL||cutR){ lvl='bad'; notes.push(`ניסור ${[cutL?`שמאל ${cutL}`:'',cutR?`ימין ${cutR}`:''].filter(Boolean).join(', ')} מ"מ`); }
+    else if(Math.min(gapL,gapR)<VR.shGap){ lvl='warn'; notes.push(`מרווח משקוף-כתף ${gapL} / ${gapR}, פחות מ-${VR.shGap}`); }
+    else if(Math.abs(gapL-gapR)>VR.centreTol && Math.min(gapL,gapR)<100){ lvl='warn'; notes.push(`המשקוף לא ממורכז בין הכתפיים (${gapL} / ${gapR})`); }
+    if(sl.land[0]<0){ lvl='bad'; notes.push(`סף הקומה נכנס לקיר השמאלי ב-${Math.round(-sl.land[0])} מ"מ`); }
+    if(sl.land[1]>r.W){ lvl='bad'; notes.push(`סף הקומה נכנס לקיר הימני ב-${Math.round(sl.land[1]-r.W)} מ"מ`); }
+    return {fl:r.fl, W:r.W, SL:r.SL||0, SR:r.SR||0, gapL, gapR, cutL, cutR, lvl, notes};
+  });
+}
+function vFloorSummary(floors){
+  const cut=floors.filter(f=>f.cutL||f.cutR), tight=floors.filter(f=>f.lvl==='warn');
+  if(!floors.length) return [F_('warn','משקופים','אין מדידה לבדיקה','טען מדידה כדי לבדוק משקופים וניסורים')];
+  const inN = n => n===1? 'בקומה אחת' : `ב-${n} קומות`, out=[];
+  if(cut.length) out.push(F_('bad','משקופים',`נדרש ניסור ${inN(cut.length)}`, cut.map(f=>`קומה ${f.fl}: ${f.notes.join(', ')}`).join(' · ')));
+  if(tight.length) out.push(F_('warn','משקופים',`משקופים צמודים או לא ממורכזים ${inN(tight.length)}`, tight.map(f=>`קומה ${f.fl}: ${f.notes.join(', ')}`).join(' · ')));
+  return out.length? out : [F_('ok','משקופים','המשקופים נכנסים בכל הקומות בלי ניסור, עם 50 לפחות מכל צד')];
+}
+function vShaft(Dr, M){
+  const ok=M.rows.filter(r=>r.W&&r.D); if(!ok.length) return [];
+  const minW=Math.min(...ok.map(r=>r.W)), minD=Math.min(...ok.map(r=>r.D)), out=[];
+  for(const [k,dr,mn] of [['רוחב',Dr.W,minW],['עומק',Dr.D,minD]]){
+    if(dr>mn) out.push(F_('bad','פיר',`${k} הפיר בשרטוט (${dr}) גדול מהמינימום שנמדד (${mn})`,'המעלית לא תיכנס בקומה הצרה'));
+    else if(dr>mn-VR.deviation) out.push(F_('warn','פיר',`${k} הפיר בשרטוט ${dr}: רק ${mn-dr} מתחת למינימום שנמדד (${mn})`,`עידן מזמינה ${VR.deviation} פחות מהמינימום, בגלל סטיות`));
+  }
+  return out.length? out : [F_('ok','פיר',`מידות הפיר בשרטוט (${Dr.W}×${Dr.D}) מתחת למינימום שנמדד (${minW}×${minD}) עם מרווח לסטיות`)];
+}
+function vClearances(Dr, M){
+  const [c0,o0]=VR.clrMin, spare=(Dr.gapCwt-c0)+(Dr.gapOth-o0), stops=Dr.stops||M.stops||0;
+  if(Dr.gapCwt<c0||Dr.gapOth<o0) return [F_('bad','חיזוקים',`חיזוקים ${Dr.gapCwt} / ${Dr.gapOth} מתחת ל-${c0} / ${o0}`,'לא אפשרי')];
+  if(spare<VR.clrSpare) return [F_(stops===2?'ok':'warn','חיזוקים',`חיזוקים ${Dr.gapCwt} / ${Dr.gapOth}: רק ${spare} מ"מ מעל ${c0} / ${o0}`,
+    stops===2? 'מעלית של 2 תחנות - מקובל' : `רצוי לפחות ${VR.clrSpare} מ"מ סך הכול (למשל 300 / 130, 310 / 120, 320 / 110)`)];
+  return [F_('ok','חיזוקים',`חיזוקים ${Dr.gapCwt} / ${Dr.gapOth} (${spare} מ"מ מעל ${c0} / ${o0})`)];
+}
+function vDbg(Dr, M){
+  const s=DBG_STD[Dr.persons]; if(!s) return [];
+  const ok=Dr.dbgCar===s.dc && Dr.dbgCwt===s.dw, req=M.dbgStdReq==='y';
+  if(ok) return [F_('ok','DBG',`DBG סטנדרטי ל-${Dr.persons} נוסעים (${s.dc} / ${s.dw})`)];
+  return [F_(req?'bad':'warn','DBG',`DBG לא סטנדרטי ל-${Dr.persons} נוסעים: ${Dr.dbgCar} / ${Dr.dbgCwt}`, `הסטנדרט ${s.dc} / ${s.dw}`+(req?'. בטופס המדידה סומן "DBG סטנדרט"':''))];
+}
+function vController(Dr, M){
+  const out=[], top=M.rows[M.rows.length-1];
+  if(M.ctSide && Dr.doorDir && M.ctSide!==Dr.doorDir)
+    out.push(F_('bad','פיקוד',`בטופס המדידה ביקשו ארון בצד ${sideName(M.ctSide)}, והדלת בשרטוט נפתחת ל${sideName(Dr.doorDir)}`,'הארון והמשקולת בצד הפתיחה, כלומר כיוון הפתיחה צריך להשתנות'));
+  if(M.ct==='big' && top?.W){ const sh=Dr.doorDir==='R'? top.SR : top.SL;
+    if((sh||0)<450) out.push(F_('warn','פיקוד',`ארון גדול: בקומה העליונה נדרשת כתף 450 בצד הפתיחה (${sideName(Dr.doorDir)}), נמדד ${sh||0}`)); }
+  if(M.ct==='frame'){ const leg=Dr.doorDir==='R'? Dr.legL : Dr.legR;
+    if(leg<P.jambCtrl) out.push(F_('bad','פיקוד',`פיקוד במשקוף: המשקוף בצד ${sideName(Dr.doorDir==='R'?'L':'R')} בשרטוט ${leg}, נדרש ${P.jambCtrl}`)); }
+  return out.length? out : (M.ct? [F_('ok','פיקוד','מיקום הפיקוד תואם')] : []);
+}
+function vHeights(Dr, M){
+  const out=[];
+  if(Dr.stops && M.stops && Dr.stops!==M.stops) out.push(F_('warn','גבהים',`בשרטוט ${Dr.stops} תחנות, במדידה ${M.stops} קומות`));
+  if(Dr.pit && M.pit){ if(Dr.pit>M.pit) out.push(F_('bad','גבהים',`בור בשרטוט ${Dr.pit}, נמדד ${M.pit}`)); else out.push(F_('ok','גבהים',`בור: בשרטוט ${Dr.pit}, נמדד ${M.pit}`)); }
+  if(Dr.oh && M.oh){ if(Dr.oh>M.oh) out.push(F_('bad','גבהים',`ראש פיר בשרטוט ${Dr.oh}, נמדד ${M.oh}`)); else out.push(F_('ok','גבהים',`ראש פיר: בשרטוט ${Dr.oh}, נמדד ${M.oh}`)); }
+  return out;
+}
+function vBetter(Dr, best){   // what the engine finds for the same measurement - shown only when it is really better
+  if(!best) return [];
+  const area=Dr.iw*Dr.id, bArea=best.iw*best.id, noCut=!best.cuts.length;
+  if(noCut && best.clear>=Dr.clear && (best.persons>Dr.persons || bArea>area*1.03 || best.clear>Dr.clear))   // never a narrower door
+    return [F_('info','הצעה',`המחשבון מוצא לאותה מדידה: תא ${best.iw}×${best.id}, ${best.persons} נוסעים, דלת ${best.clear}, חיזוקים ${best.gapCwt} / ${best.gapOth}`,
+      `בשרטוט: תא ${Dr.iw}×${Dr.id}, ${Dr.persons} נוסעים, דלת ${Dr.clear}`)];
+  return [];
+}
+function verifyDrawing(Dr, M, best){
+  const floors=vFloors(Dr, M);
+  const items=[...vChain(Dr), ...vShaft(Dr, M), ...vFloorSummary(floors), ...vClearances(Dr, M), ...vDbg(Dr, M), ...vController(Dr, M), ...vHeights(Dr, M), ...vBetter(Dr, best)];
+  const rank={bad:0,warn:1,info:2,ok:3};
+  return {items: items.sort((x,y)=>rank[x.lvl]-rank[y.lvl]), floors, anyCut: floors.some(f=>f.cutL||f.cutR)};
+}
 
 /* ==== UI ==== */
 /* ---------- screen 1: measurement form -> request, plan, cutting report, Felesa order ---------- */
@@ -2683,6 +2809,80 @@ function triRun(){
   if(!X.err){ $('triPdf').onclick=()=>exportPDF(X.R,$('triPRJ').value,null,'en'); $('triPdfHe').onclick=()=>exportPDF(X.R,$('triPRJ').value,null,'he'); planZoom?.(); }
 }
 
+/* ---------- screen: project helper - check a Felesa drawing against a site measurement (engine/verify.js) ---------- */
+const HFIELDS = [   // [key, label, default]
+  ['פיר', [['W','רוחב פיר'],['D','עומק פיר']]],
+  ['שרשרת התחתית בשרטוט (משמאל לימין)', [['a','מהקיר למשקוף'],['legL','משקוף שמאל',140],['clear','פתח אור'],['legR','משקוף ימין',140],['b','מהמשקוף לקיר']]],
+  ['תא', [['iw','רוחב פנים'],['id','עומק פנים'],['q','עומס (ק"ג)'],['persons','נוסעים']]],
+  ['DBG וחיזוקים', [['dbgCar','DBG קבינה'],['dbgCwt','DBG משקולת'],['gapCwt','מרווח משקולת'],['gapOth','פס בודד']]],
+  ['גבהים (אם מופיעים בשרטוט)', [['stops','תחנות'],['pit','בור'],['oh','ראש פיר (OH)']]],
+];
+let HD=null;
+function hNew(){ return {dr:{legL:140,legR:140,dt:'T2',doorDir:'L',side:'L'}, src:'cur', ctSide:''}; }
+function hPersist(){ try{ localStorage.setItem('helper-draft',JSON.stringify(HD)); }catch{} }
+function hFill(){   // the drawing form from HD
+  $('hFields').innerHTML=HFIELDS.map(([t,fs])=>`<p class="sec-t">${t}</p><div class="tri-grid">${fs.map(([k,l])=>`<label>${l}<input type="number" inputmode="numeric" data-hd="${k}" value="${esc(HD.dr[k]??'')}"></label>`).join('')}</div>`).join('')
+    +`<p class="sec-t">דלת ומשקולת</p><div class="tri-grid">
+      <label>סוג דלת<select data-hd="dt"><option value="T2">טלסקופית 2</option><option value="T3">טלסקופית 3</option><option value="C">מרכזית</option></select></label>
+      <label>כיוון פתיחה<select data-hd="doorDir"><option value="L">לשמאל</option><option value="R">לימין</option></select></label>
+      <label>צד משקולת<select data-hd="side"><option value="L">שמאל</option><option value="R">ימין</option></select></label></div>`;
+  for(const k of ['dt','doorDir','side']) document.querySelector(`select[data-hd=${k}]`).value=HD.dr[k]||'';
+  $('hCtSide').value=HD.ctSide||'';
+}
+function hInit(){
+  if(HD) return;
+  try{ HD={...hNew(),...JSON.parse(localStorage.getItem('helper-draft')||'null')}; }catch{ HD=hNew(); }
+  hFill();
+  $('helpF').addEventListener('input',e=>{ const el=e.target;
+    if(el.dataset.hd) HD.dr[el.dataset.hd]= el.tagName==='SELECT'? el.value : (el.value===''? null : +el.value);
+    if(el.id==='hCtSide') HD.ctSide=el.value;
+    if(el.id==='hSrc'){ HD.src=el.value; hLoadSrc(); return; }
+    hPersist(); hRun(); });
+  $('hClear').onclick=()=>{ const src=HD.src; HD={...hNew(), src}; hPersist(); hFill(); hRun(); };
+  hSrcList();
+}
+// measurement sources: the form open in the order screen, or one saved in the system
+let HD_M=null;   // the loaded saved measurement (a measurement-form object like OM)
+function hSrcList(){
+  const opts=['<option value="cur">המדידה הפתוחה במסך "הזמנה ממדידה"</option>'];
+  if(DB) DB.collection('measurements').orderBy('updatedAt','desc').limit(200).get().then(q=>{
+    $('hSrc').innerHTML=opts.concat(q.docs.map(d=>{ const x=d.data(); return `<option value="${esc(d.id)}">${esc(x.prj||'ללא שם')} · ${esc(x.date||'')} · ${esc(x.measurer||'')}</option>`; })).join('');
+    $('hSrc').value=HD.src; if($('hSrc').value!==HD.src){ HD.src='cur'; $('hSrc').value='cur'; } hLoadSrc();
+  }).catch(()=>{ $('hSrc').innerHTML=opts.join(''); });
+  else { $('hSrc').innerHTML=opts.join(''); HD.src='cur'; }
+}
+async function hLoadSrc(){
+  HD_M=null;
+  if(HD.src!=='cur' && DB){ try{ const s=await DB.collection('measurements').doc(HD.src).get(); if(s.exists) HD_M=s.data(); }catch{} }
+  hPersist(); hRun();
+}
+function hMeas(){   // measurement form -> {rows, stops, pit, oh, ct, ctSide, dbgStdReq} for verifyDrawing (single shaft)
+  const om=HD_M||OM; if(!om) return null;
+  const rows=(om.rows||[]).map(r=>({fl:r.fl, W:nv(r.B), D:nv(r.A), SL:nv(r.G)||0, SR:nv(r.C)||0})).filter(r=>r.W&&r.D);
+  return {om, rows, stops:(om.rows||[]).length, pit:nv(om.gen?.pit), oh:nv(om.gen?.oh), ct:om.ct||'big', ctSide:HD.ctSide, dbgStdReq:om.checks?.dbgStd||''};
+}
+function hBest(M, Dr){   // the calculator's own best option for the same measurement (like the order screen's request)
+  if(M.rows.length<2) return null;
+  const I={W:Math.min(...M.rows.map(r=>r.W))-VR.deviation, D:Math.min(...M.rows.map(r=>r.D))-VR.deviation, SL:Math.max(...M.rows.map(r=>r.SL)), SR:Math.max(...M.rows.map(r=>r.SR)),
+    stops:M.stops, fl0:0, dt:Dr.dt||'T2', dir:'auto', en:'1', ct:M.ct, fp:'std', fpv:250, ns:'', cg:'std', cgv:45, s90:'R', clear:null, ex:true, mx:'ideal', ps:null, cw:null, cd:null, sm:'single', fs:0, bk:null, sd:false, rs:false};
+  try{ return solve(I).list[0]||null; }catch{ return null; }
+}
+const H_ICON={ok:'✓',warn:'!',bad:'✗',info:'i'}, H_NAME={bad:'בעיות',warn:'אזהרות',info:'הצעות',ok:'תקין'};
+function hRun(){
+  if(!HD) return;
+  const out=$('helpOut'), Dr=HD.dr, M=hMeas();
+  const need=['W','D','a','clear','b','iw','id','persons','dbgCar','dbgCwt','gapCwt','gapOth'].filter(k=>Dr[k]==null);
+  $('hSrcInfo').textContent = M? (M.rows.length? `${M.om.prj||'ללא שם'}: ${M.rows.length} קומות נמדדו` : 'במדידה הזו אין עדיין קומות עם רוחב ועומק') : '';
+  if(need.length){ out.innerHTML=`<div class="empty"><b>הקלד את נתוני השרטוט</b>חסרים: ${need.map(k=>HFIELDS.flatMap(g=>g[1]).find(f=>f[0]===k)?.[1]||k).join(', ')}. את שרשרת התחתית מעתיקים מהמידות שמתחת לשרטוט ה-SHAFT של פלסה: מהקיר למשקוף, משקוף, פתח אור, משקוף, מהמשקוף לקיר.</div>`; return; }
+  const Mx=M||{rows:[],stops:0}, R=verifyDrawing(Dr, Mx, M? hBest(M, Dr):null), cnt=k=>R.items.filter(i=>i.lvl===k).length;
+  const sum=['bad','warn','info','ok'].filter(k=>cnt(k)).map(k=>`<span class="hchip h-${k}">${cnt(k)} ${H_NAME[k]}</span>`).join('');
+  const items=R.items.map(i=>`<li class="h-${i.lvl}"><span class="hic">${H_ICON[i.lvl]}</span><div><b>${esc(i.cat)}:</b> ${esc(i.t)}${i.d?`<small>${esc(i.d)}</small>`:''}</div></li>`).join('');
+  const fl=R.floors.length? `<details class="box" open><summary>משקופים מול כתפיים, לפי קומה ${R.anyCut?'<span class="pill p-cut">נדרש ניסור</span>':'<span class="pill p-std">בלי ניסור</span>'}</summary><div class="tri-tbl"><table><thead><tr>
+      <th>קומה</th><th>רוחב</th><th>כתף שמאל</th><th>כתף ימין</th><th>משקוף-כתף שמאל</th><th>משקוף-כתף ימין</th><th>ניסור שמאל</th><th>ניסור ימין</th><th>הערות</th></tr></thead><tbody>
+      ${R.floors.map(f=>`<tr class="h-${f.lvl}"><td><b>${esc(f.fl)}</b></td><td class="num">${f.W}</td><td class="num">${f.SL}</td><td class="num">${f.SR}</td><td class="num">${f.gapL}</td><td class="num">${f.gapR}</td><td class="num">${f.cutL||''}</td><td class="num">${f.cutR||''}</td><td>${esc(f.notes.join(' · '))}</td></tr>`).join('')}
+      </tbody></table></div><p class="hint">הקומות מיושרות לפי הקיר השמאלי, כמו בדוח הניסורים של מסך ההזמנה. מרווח שלילי = המשקוף עולה על הכתף.</p></details>` : '';
+  out.innerHTML=`<div class="hsum">${sum}</div><ul class="hlist">${items}</ul>${fl}`;
+}
 /* ---------- render ---------- */
 const $=id=>document.getElementById(id);
 let LIST=[], SEL=0, DIAG=[], ALTS_OPEN=false;
@@ -2892,13 +3092,13 @@ document.addEventListener('keydown',e=>{ if((e.ctrlKey||e.metaKey) && e.key.toLo
 HCUR=fSnap();
 function tab(which){
   const tech=which==='tech', ord=which==='order';
-  $('scrOrder').hidden=!ord; $('scrFree').hidden=which!=='free'; $('scrTech').hidden=!tech; $('scrTri').hidden=which!=='tri'; document.body.classList.toggle('techmode',tech);
-  $('tabOrder').setAttribute('aria-selected',ord||tech); $('tabFree').setAttribute('aria-selected',which==='free'); $('tabTri').setAttribute('aria-selected',which==='tri');
+  $('scrOrder').hidden=!ord; $('scrFree').hidden=which!=='free'; $('scrTech').hidden=!tech; $('scrTri').hidden=which!=='tri'; $('scrHelp').hidden=which!=='help'; document.body.classList.toggle('techmode',tech);
+  $('tabOrder').setAttribute('aria-selected',ord||tech); $('tabFree').setAttribute('aria-selected',which==='free'); $('tabTri').setAttribute('aria-selected',which==='tri'); $('tabHelp')?.setAttribute('aria-selected',which==='help');
   if(R3){R3.dispose();R3=null;}
-  if(tech){ renderTech(); scrollTo(0,0); } else if(ord){ oSide(); oTable(); oRun(); } else if(which==='tri'){ triInit(); triRun(); } else render();
+  if(tech){ renderTech(); scrollTo(0,0); } else if(ord){ oSide(); oTable(); oRun(); } else if(which==='tri'){ triInit(); triRun(); } else if(which==='help'){ hInit(); hRun(); } else render();
   try{ if(!tech) localStorage.setItem('tab',which); }catch{} }
-$('tabOrder').onclick=()=>tab('order'); $('tabFree').onclick=()=>tab('free'); $('tabTri').onclick=()=>tab('tri');
-oInit(); let t0='order'; try{ t0=localStorage.getItem('tab')||'order'; }catch{} if(location.hash==='#measure') t0='tech'; tab(t0);
+$('tabOrder').onclick=()=>tab('order'); $('tabFree').onclick=()=>tab('free'); $('tabTri').onclick=()=>tab('tri'); if($('tabHelp')) $('tabHelp').onclick=()=>tab('help');   // the public site has no helper tab
+oInit(); let t0='order'; try{ t0=localStorage.getItem('tab')||'order'; }catch{} if(location.hash==='#measure') t0='tech'; if(t0==='help' && !$('tabHelp')) t0='order'; tab(t0);
 </script>
 <script>if(!PROJECTS.length){document.querySelector('.chip-db')?.remove();const t=document.getElementById('ptable');if(t)t.closest('details')?.remove();}</script>
 </body></html>
