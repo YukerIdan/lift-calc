@@ -671,6 +671,7 @@ input.calc{background:var(--surface-2);color:var(--muted)}
     <p class="sec-t">בדיקת שרטוט Felesa מול מדידת האתר <span class="hint">מעלים את השרטוט ואת טופס המדידה, והבדיקה רצה לבד</span></p>
     <div class="hmon"><label>מספר פלסה או שם פרויקט<input id="hFel" type="text" placeholder="20028638 או האסיף 17" style="font-family:var(--f-body)"></label>
       <button type="button" class="techbtn" id="hFelGo">חפש במאנדי</button></div>
+    <p class="hint">🔒 קריאה בלבד: העוזר רק קורא פרויקטים וקבצים מהמאנדי ולא משנה שם שום דבר.</p>
     <div id="hMon"></div>
     <div class="hup">
       <div class="hupc" data-drop="drawing"><span class="hupn">1</span><div><b>שרטוט פלסה לאישור</b><label class="techbtn">העלה שרטוט (PDF)<input type="file" id="hDrFile" accept=".pdf,application/pdf" hidden></label><span class="hint pdfst" id="hDrSt"></span></div></div>
@@ -2913,13 +2914,22 @@ const MON_ERR = {server_not_connected:'החיבור ל-monday.com לא מוגד�
   not_granted:'החיבור למאנדי זמין רק כשהדף פתוח דרך claude.ai', capability_disabled:'החיבור למאנדי לא זמין בתצוגה הזו',
   selection_required:'יש יותר מחיבור אחד ל-monday.com: בחר אחד בחלון שנפתח', blocked_by_policy:'מדיניות הארגון חוסמת את הכלי הזה',
   server_unavailable:'מאנדי לא עונה כרגע, נסה שוב בעוד רגע', approval_required:'הפעולה מחכה לאישור שלך'};
+// READ-ONLY GATE (user requirement, 2026-11-30): the helper never changes anything in Monday. Every Monday call goes
+// through monCall, which allows only reading tools; execute_code is allowed only with FETCH_PY below (it opens the
+// downloaded file and prints it - no Monday API call at all). Anything else is refused before it leaves the page.
+const MON_READ = new Set(['get_board_items_page', 'get_assets', 'execute_code']);
+function monCall(mcp, tool, input, opts){
+  if(!MON_READ.has(tool)) return Promise.reject({code:'blocked_by_policy', message:'העוזר קורא בלבד - פעולה זו חסומה'});
+  if(tool==='execute_code' && input?.code!==FETCH_PY) return Promise.reject({code:'blocked_by_policy', message:'העוזר קורא בלבד - קוד אחר חסום'});
+  return mcp.callTool(MON.server, tool, input, opts);
+}
 const monErr = e => MON_ERR[e?.code] || ('החיפוש במאנדי נכשל: '+(e?.message||e?.code||e));
 const assetIds = v => [...String(v||'').matchAll(/\/resources\/(\d+)\//g)].map(m=>m[1]);
 const fileName = u => { try{ return decodeURIComponent(String(u).split('/').pop().split('?')[0]); }catch{ return 'קובץ'; } };
 async function monFind(num){   // -> {item, spec, files:{form:[], drawing:[], spec:[]}} or throws
   const mcp = window.claude?.use ? await window.claude.use('mcp') : null;
   if(!mcp) throw {code:'not_granted'};
-  const q = (board, col, cols) => mcp.callTool(MON.server, 'get_board_items_page', {boardId:board, filters:[{columnId:col, operator:'contains_text', compareValue:num}],
+  const q = (board, col, cols) => monCall(mcp, 'get_board_items_page', {boardId:board, filters:[{columnId:col, operator:'contains_text', compareValue:num}],
     includeColumns:true, columnIds:cols, limit:5, includeGroup:false}).then(r=>r.payload?.items||[]);
   const [items, specs] = await Promise.all([
     q(MON.meas.board, MON.meas.felesa, [MON.meas.felesa, MON.meas.form, MON.meas.drawing]),
@@ -2928,7 +2938,7 @@ async function monFind(num){   // -> {item, spec, files:{form:[], drawing:[], sp
   const spec = specs[0]||null, cv=item.column_values||{}, sv=spec?.column_values||{};
   const want = {form:assetIds(cv[MON.meas.form]), drawing:assetIds(cv[MON.meas.drawing]), spec:assetIds(sv[MON.spec.file])};
   const ids = [...new Set(Object.values(want).flat())];
-  const assets = ids.length ? (await mcp.callTool(MON.server, 'get_assets', {ids}, {cache:false})).payload?.results||[] : [];
+  const assets = ids.length ? (await monCall(mcp, 'get_assets', {ids}, {cache:false})).payload?.results||[] : [];
   const byId = Object.fromEntries(assets.map(a=>[String(a.id), a]));
   const files = Object.fromEntries(Object.entries(want).map(([k,v])=>[k, v.map(id=>byId[id]).filter(Boolean)]));
   return {item:{id:item.id, name:item.name, url:item.url, felesa:cv[MON.meas.felesa]}, more:items.length-1,
@@ -2938,7 +2948,7 @@ async function monFind(num){   // -> {item, spec, files:{form:[], drawing:[], sp
 // fetches the signed file link and prints the file as base64, in slices small enough for one tool answer; the page joins them.
 const FETCH_PY = "import base64,os\nb=base64.b64encode(open('/tmp/f','rb').read()).decode()\no=int(os.environ['o']);n=int(os.environ['n'])\nprint('LEN',len(b))\nprint('<<'+b[o:o+n]+'>>')";
 async function monSlice(mcp, url, o, n){
-  const r = await mcp.callTool(MON.server, 'execute_code', {description:'Reads one Monday file (signed link) and returns a base64 slice of it for the shaft calculator. Read-only.',
+  const r = await monCall(mcp, 'execute_code', {description:'Reads one Monday file (signed link) and returns a base64 slice of it for the shaft calculator. Read-only.',
     language:'python', code:FETCH_PY, files:[{path:'/tmp/f', url}], vars:{o:String(o), n:String(n)}, timeout_sec:60}, {cache:false});
   const p = r.payload, out = typeof p==='string'? p : (p?.response ?? '');
   const len = +((out.match(/LEN (\d+)/)||[])[1]||0), m = out.match(/<<([A-Za-z0-9+/=]*)>>/);
@@ -2996,7 +3006,7 @@ async function monByName(text){   // -> candidates [{id,name,felesa}]
   const words = await nameSpellings(text); if(!words.length) return [];
   const nums = (text.match(/\d+/g)||[]), seen=new Map();
   for(const w of words){
-    const r = await mcp.callTool(MON.server, 'get_board_items_page', {boardId:MON.meas.board, filters:[{columnId:'name', operator:'contains_text', compareValue:w}],
+    const r = await monCall(mcp, 'get_board_items_page', {boardId:MON.meas.board, filters:[{columnId:'name', operator:'contains_text', compareValue:w}],
       includeColumns:true, columnIds:[MON.meas.felesa], limit:25, includeGroup:false});
     for(const it of r.payload?.items||[]) if(!seen.has(it.id)) seen.set(it.id, {id:it.id, name:it.name, felesa:(it.column_values||{})[MON.meas.felesa]||''});
   }
