@@ -669,7 +669,7 @@ input.calc{background:var(--surface-2);color:var(--muted)}
 <form id="helpF" class="trif" autocomplete="off" onsubmit="return false">
   <div class="tri-set">
     <p class="sec-t">בדיקת שרטוט Felesa מול מדידת האתר <span class="hint">מעלים את השרטוט ואת טופס המדידה, והבדיקה רצה לבד</span></p>
-    <div class="hmon"><label>מספר פלסה<input id="hFel" type="text" inputmode="numeric" placeholder="20028638" style="font-family:var(--f-num)"></label>
+    <div class="hmon"><label>מספר פלסה או שם פרויקט<input id="hFel" type="text" placeholder="20028638 או האסיף 17" style="font-family:var(--f-body)"></label>
       <button type="button" class="techbtn" id="hFelGo">חפש במאנדי</button></div>
     <div id="hMon"></div>
     <div class="hup">
@@ -2937,9 +2937,50 @@ async function monFind(num){   // -> {item, spec, files:{form:[], drawing:[], sp
 function monLinks(list){   // newest file last in Monday: show newest first
   return list.slice().reverse().map(a=>/^https:\/\//.test(a.public_url||'') ? `<a class="monf" href="${esc(a.public_url)}" target="_blank" rel="noopener">${esc(a.name||fileName(a.public_url))}</a>` : `<span>${esc(a.name||'')}</span>`).join('') || '<span class="hint">אין קובץ באייטם</span>';
 }
+// project names in Monday are in English ("HAASIF 17 HIFA 28438"): a Hebrew name is turned into likely spellings by Claude,
+// then the name column is searched for each spelling; the user picks when there is more than one candidate
+async function nameSpellings(text){
+  const latin=text.replace(/[^A-Za-z0-9 ]/g,' ').trim();
+  if(latin && !/[\u0590-\u05ff]/.test(text)) return latin.split(/\s+/).filter(w=>w.length>=3&&!/^\d+$/.test(w)).map(w=>w.toUpperCase()).slice(0,4);
+  let sample=null; try{ sample=window.claude?.use? await window.claude.use('sample'):null; }catch{}
+  if(!sample) return [];
+  const j=await sample.json(`An Israeli lift company names its projects in Monday in uppercase English transliteration, for example "HAASIF 17 HIFA", "NEOT PERES 226", "KFAR YASIF - OSAMA", "BET SHEAN B6", "STELA MARIS 23 HAIFA", "SHAGUM 84 AFULA".
+The user typed this project name in Hebrew: "${text.replace(/"/g,'')}".
+Return ONLY a JSON array (at most 5) of short uppercase search fragments that would appear inside the English item name: the main name word in its likely spellings (with and without a leading HA, with single and double vowels), without house numbers or city names unless the name is only a city. Example for "האסיף 17": ["HAASIF","ASIF","HA'ASIF"].`, {modelTier:'quick', cache:true});
+  return (Array.isArray(j)?j:[]).map(s=>String(s).toUpperCase().trim()).filter(s=>s.length>=3).slice(0,5);
+}
+async function monByName(text){   // -> candidates [{id,name,felesa}]
+  const mcp = window.claude?.use ? await window.claude.use('mcp') : null;
+  if(!mcp) throw {code:'not_granted'};
+  const words = await nameSpellings(text); if(!words.length) return [];
+  const nums = (text.match(/\d+/g)||[]), seen=new Map();
+  for(const w of words){
+    const r = await mcp.callTool(MON.server, 'get_board_items_page', {boardId:MON.meas.board, filters:[{columnId:'name', operator:'contains_text', compareValue:w}],
+      includeColumns:true, columnIds:[MON.meas.felesa], limit:25, includeGroup:false});
+    for(const it of r.payload?.items||[]) if(!seen.has(it.id)) seen.set(it.id, {id:it.id, name:it.name, felesa:(it.column_values||{})[MON.meas.felesa]||''});
+  }
+  const score = c => nums.filter(n=>new RegExp('\\b'+n+'\\b').test(c.name)).length*10 + (c.felesa?1:0);
+  return [...seen.values()].sort((a,b)=>score(b)-score(a)).slice(0,8);
+}
 async function monSearch(){
-  const num = ($('hFel').value||'').replace(/[^\d]/g,''), box=$('hMon');
-  if(num.length<4){ box.innerHTML='<p class="hint">הקלד מספר פלסה (למשל 20028638 או 28638)</p>'; return; }
+  const raw = ($('hFel').value||'').trim(), box=$('hMon');
+  if(raw && !/^[\sI\-]*\d{4,}\s*$/i.test(raw)){   // a name, not a Felesa number
+    box.innerHTML='<p class="hint">מחפש לפי שם במאנדי…</p>'; $('hFelGo').disabled=true;
+    try{
+      const c = await monByName(raw);
+      if(!c.length){ box.innerHTML=`<p class="hint">לא נמצא פרויקט בשם "${esc(raw)}" בבורד "מדידות והזמנה". נסה מספר פלסה או כתיב אחר</p>`; return; }
+      const withNum = c.filter(x=>x.felesa), nums=(raw.match(/\d+/g)||[]);
+      const sure = withNum.length===1 || (withNum.length && nums.length && withNum.filter(x=>nums.some(n=>new RegExp('\\b'+n+'\\b').test(x.name))).length===1);
+      if(sure){ const pick = withNum.length===1? withNum[0] : withNum.find(x=>nums.some(n=>new RegExp('\\b'+n+'\\b').test(x.name)));
+        $('hFel').value = String(pick.felesa).replace(/[^\d]/g,''); $('hFelGo').disabled=false; return monSearch(); }
+      box.innerHTML = `<div class="monr"><b>נמצאו כמה פרויקטים, בחר אחד:</b><div class="mong">${c.map(x=>x.felesa? `<button type="button" class="monf" data-fel="${esc(String(x.felesa).replace(/[^\d]/g,''))}">${esc(x.name)}</button>` : `<span class="monf" title="עוד אין מספר פלסה">${esc(x.name)} · אין מספר פלסה</span>`).join('')}</div></div>`;
+      box.querySelectorAll('[data-fel]').forEach(b=>b.onclick=()=>{ $('hFel').value=b.dataset.fel; monSearch(); });
+    }catch(e){ box.innerHTML=`<p class="hint pdfst warn">${esc(monErr(e))}</p>`; }
+    finally{ $('hFelGo').disabled=false; }
+    return;
+  }
+  const num = raw.replace(/[^\d]/g,'');
+  if(num.length<4){ box.innerHTML='<p class="hint">הקלד מספר פלסה (למשל 20028638) או שם פרויקט (למשל האסיף 17)</p>'; return; }
   box.innerHTML='<p class="hint">מחפש במאנדי…</p>'; $('hFelGo').disabled=true;
   try{
     const r = await monFind(num);
@@ -2950,7 +2991,7 @@ async function monSearch(){
       <div class="mong"><span>טופס מדידה:</span>${monLinks(r.files.form)}</div>
       <div class="mong"><span>שרטוט פלסה:</span>${monLinks(r.files.drawing)}</div>
       ${r.files.spec.length? `<div class="mong"><span>חוזה ומפרט:</span>${monLinks(r.files.spec)}</div>`:''}
-      <p class="hint">לחץ על הקבצים כדי להוריד אותם, וגרור כל אחד לשלב המתאים למטה. הקישורים תקפים לשעה.</p></div>`;
+      <p class="hint">לחץ על הקבצים כדי להוריד אותם, וגרור כל אחד לשלב המתאים למטה. כשיש כמה קבצים, בחר לפי השם (למשל טופס המדידה ולא תוכנית האדריכל). הקישורים תקפים לשעה.</p></div>`;
     hRun();
   }catch(e){ box.innerHTML=`<p class="hint pdfst warn">${esc(monErr(e))}</p>`; }
   finally{ $('hFelGo').disabled=false; }
