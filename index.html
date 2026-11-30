@@ -2934,6 +2934,47 @@ async function monFind(num){   // -> {item, spec, files:{form:[], drawing:[], sp
   return {item:{id:item.id, name:item.name, url:item.url, felesa:cv[MON.meas.felesa]}, more:items.length-1,
     spec: spec? {name:spec.name, persons:nv(sv[MON.spec.persons]), stops:nv(sv[MON.spec.stops])} : null, files};
 }
+// The page itself cannot download from Monday's file storage (artifact sandbox). Monday's execute_code tool can: its sandbox
+// fetches the signed file link and prints the file as base64, in slices small enough for one tool answer; the page joins them.
+const FETCH_PY = "import base64,os\nb=base64.b64encode(open('/tmp/f','rb').read()).decode()\no=int(os.environ['o']);n=int(os.environ['n'])\nprint('LEN',len(b))\nprint('<<'+b[o:o+n]+'>>')";
+async function monSlice(mcp, url, o, n){
+  const r = await mcp.callTool(MON.server, 'execute_code', {description:'Reads one Monday file (signed link) and returns a base64 slice of it for the shaft calculator. Read-only.',
+    language:'python', code:FETCH_PY, files:[{path:'/tmp/f', url}], vars:{o:String(o), n:String(n)}, timeout_sec:60}, {cache:false});
+  const p = r.payload, out = typeof p==='string'? p : (p?.response ?? '');
+  const len = +((out.match(/LEN (\d+)/)||[])[1]||0), m = out.match(/<<([A-Za-z0-9+/=]*)>>/);
+  if(!len) throw {code:'fetch_failed', message:'מאנדי לא החזיר את הקובץ'};
+  return {len, data: m? m[1] : null};   // null: the answer was cut before the end marker
+}
+async function monDownload(mcp, asset, say){   // -> File
+  let n = 500000, first = await monSlice(mcp, asset.public_url, 0, n);
+  for(const m of [150000, 50000]) if(!first.data || first.data.length < Math.min(n, first.len)){ n=m; first = await monSlice(mcp, asset.public_url, 0, n); }   // cut answers: smaller slices
+  if(!first.data) throw {code:'fetch_failed', message:`לא הצלחתי להוריד את ${asset.name} מהמאנדי`};
+  const parts=[first.data.slice(0, n)], starts=[]; for(let o=n; o<first.len; o+=n) starts.push(o);
+  let done=1; say?.(`מוריד את ${asset.name}… ${done}/${starts.length+1}`);
+  const rest = await Promise.all(starts.map(o=>monSlice(mcp, asset.public_url, o, n).then(s=>{ if(!s.data) throw {code:'fetch_failed', message:`חלק מהקובץ ${asset.name} לא הגיע`}; done++; say?.(`מוריד את ${asset.name}… ${done}/${starts.length+1}`); return s.data; })));
+  const b64 = parts.concat(rest).join('');
+  if(b64.length !== first.len) throw {code:'fetch_failed', message:`הקובץ ${asset.name} הגיע חלקי`};
+  const bin = atob(b64), u8 = new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) u8[i]=bin.charCodeAt(i);
+  const ext=(asset.name||'').split('.').pop().toLowerCase(), type={pdf:'application/pdf',jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png'}[ext]||'application/octet-stream';
+  return new File([u8], asset.name||('file.'+ext), {type});
+}
+// which file is the measurement form: Monday's column sometimes also holds the architect's plan
+function pickForm(list){
+  const isPlan = a => /תכנית|תוכנית|plan|אדריכל|חתך|ביצוע/i.test(a.name||'');
+  const forms = list.filter(a=>!isPlan(a)); return (forms.length? forms : list).slice(-1)[0] || null;
+}
+async function monAuto(r){   // download the form and the drawing and run the check, no clicks
+  const mcp = await window.claude.use('mcp'), st=$('hMonSt'), say=t=>{ st.textContent=t; };
+  const form = pickForm(r.files.form), drw = r.files.drawing.slice(-1)[0] || null;
+  if(!form && !drw){ say('באייטם אין טופס מדידה ואין שרטוט'); return; }
+  try{
+    if(form){ const f = await monDownload(mcp, form, say); say(`קורא את טופס המדידה (${form.name})…`); await hMeasure(f); }
+    else say('באייטם אין טופס מדידה - העלה אותו בשלב 2');
+    if(drw){ const f = await monDownload(mcp, drw, say); say(`קורא את השרטוט (${drw.name})…`); await hDrawing(f); }
+    else say('באייטם עוד אין שרטוט פלסה');
+    if(form && drw) say(`נבדק: טופס "${form.name}" מול שרטוט "${drw.name}"`);
+  }catch(e){ say(e?.code==='fetch_failed'? e.message : monErr(e)+' · אפשר להוריד את הקבצים מהקישורים ולגרור אותם'); }
+}
 function monLinks(list){   // newest file last in Monday: show newest first
   return list.slice().reverse().map(a=>/^https:\/\//.test(a.public_url||'') ? `<a class="monf" href="${esc(a.public_url)}" target="_blank" rel="noopener">${esc(a.name||fileName(a.public_url))}</a>` : `<span>${esc(a.name||'')}</span>`).join('') || '<span class="hint">אין קובץ באייטם</span>';
 }
@@ -2991,8 +3032,8 @@ async function monSearch(){
       <div class="mong"><span>טופס מדידה:</span>${monLinks(r.files.form)}</div>
       <div class="mong"><span>שרטוט פלסה:</span>${monLinks(r.files.drawing)}</div>
       ${r.files.spec.length? `<div class="mong"><span>חוזה ומפרט:</span>${monLinks(r.files.spec)}</div>`:''}
-      <p class="hint">לחץ על הקבצים כדי להוריד אותם, וגרור כל אחד לשלב המתאים למטה. כשיש כמה קבצים, בחר לפי השם (למשל טופס המדידה ולא תוכנית האדריכל). הקישורים תקפים לשעה.</p></div>`;
-    hRun();
+      <p class="hint pdfst" id="hMonSt">מוריד את הקבצים מהמאנדי…</p></div>`;
+    hRun(); monAuto(r);
   }catch(e){ box.innerHTML=`<p class="hint pdfst warn">${esc(monErr(e))}</p>`; }
   finally{ $('hFelGo').disabled=false; }
 }
